@@ -8,6 +8,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 
 /**
@@ -38,8 +39,12 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
         /** 화면 이벤트가 뜸한 앱을 위해 스스로 화면을 다시 확인하는 주기 */
         private const val ACTIVE_RECHECK_MS = 1_000L
 
-        /** 뷰 계층 탐색 시 너무 오래 걸리지 않도록 하는 상한 */
-        private const val MAX_NODES = 600
+        /**
+         * 뷰 계층 탐색 시 너무 오래 걸리지 않도록 하는 상한.
+         * 인스타그램 릴스 화면은 뷰 계층이 깊고 노드 수가 많아(수백~1천 개 이상),
+         * 상한이 낮으면 clips_* 뷰에 닿기 전에 탐색이 끝나 버린다.
+         */
+        private const val MAX_NODES = 2_000
         private const val MAX_DEPTH = 40
 
         /** 유튜브 쇼츠 화면에서 관찰되는 뷰 id 조각들 */
@@ -53,14 +58,23 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
             "reel_player"
         )
 
-        /** 인스타그램 릴스 화면에서 관찰되는 뷰 id 조각들 */
+        /**
+         * 인스타그램 릴스 화면에서 관찰되는 뷰 id 조각들.
+         * (reels_tray 는 홈 피드 상단 스토리 영역이라 일부러 넣지 않는다)
+         */
         private val INSTAGRAM_TOKENS = arrayOf(
             "clips_viewer_view_pager",
+            "clips_viewer_pager",
+            "clips_media_component",
+            "clips_swipe_refresh_layout",
             "clips_video_container",
             "clips_viewer",
-            "reels_tray",
-            "reel_viewer",
-            "clips_video"
+            "clips_video",
+            "clips_ufi",
+            "clips_author",
+            "clips_caption",
+            "clips_audio",
+            "reel_viewer"
         )
 
         /** 탭이 선택된 상태로 보이는지 확인할 때 쓰는 이름들 */
@@ -128,8 +142,8 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
 
         // 접근성 이벤트가 자주 오지 않는 앱도 있어서, 1초에 한 번은 직접 현재 화면을 확인한다.
         if (now - lastSeenAt >= ACTIVE_RECHECK_MS) {
-            val pkg = rootInActiveWindow?.packageName?.toString()
-            if (pkg != null && isWatchedPackage(pkg) && isShortsOrReelsScreen(pkg)) {
+            val pkg = currentWatchedPackage()
+            if (pkg != null && isShortsOrReelsScreen(pkg)) {
                 lastSeenAt = now
             }
         }
@@ -155,8 +169,8 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
 
     private fun fireLimit(limitMs: Long) {
         // 종료 직전에 정말 쇼츠/릴스 화면이 맞는지 한 번 더 확인한다.
-        val pkg = rootInActiveWindow?.packageName?.toString()
-        if (pkg == null || !isWatchedPackage(pkg) || !isShortsOrReelsScreen(pkg)) {
+        val pkg = currentWatchedPackage()
+        if (pkg == null || !isShortsOrReelsScreen(pkg)) {
             clearSession()
             return
         }
@@ -196,17 +210,74 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun isShortsOrReelsScreen(pkg: String): Boolean = try {
-        val root = rootInActiveWindow
-        if (root == null) {
-            false
-        } else {
-            val tokens = if (pkg == PKG_INSTAGRAM) INSTAGRAM_TOKENS else YOUTUBE_TOKENS
-            val labels = if (pkg == PKG_INSTAGRAM) REELS_LABELS else SHORTS_LABELS
-            containsShortsNode(root, tokens, labels)
+    /**
+     * 지금 화면에 떠 있는 앱이 감시 대상이면 그 패키지 이름을 돌려준다.
+     * rootInActiveWindow 로 창을 못 잡는 경우(깊은 뷰 계층)에는 windows 목록을 본다.
+     */
+    private fun currentWatchedPackage(): String? {
+        val activePkg = try {
+            rootInActiveWindow?.packageName?.toString()
+        } catch (t: Throwable) {
+            null
         }
+        if (activePkg != null && isWatchedPackage(activePkg)) return activePkg
+
+        return try {
+            windows.firstOrNull { w ->
+                val p = w.root?.packageName?.toString()
+                p != null && isWatchedPackage(p)
+            }?.root?.packageName?.toString()
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    private fun isShortsOrReelsScreen(pkg: String): Boolean = try {
+        val tokens = if (pkg == PKG_INSTAGRAM) INSTAGRAM_TOKENS else YOUTUBE_TOKENS
+        val labels = if (pkg == PKG_INSTAGRAM) REELS_LABELS else SHORTS_LABELS
+
+        var found = false
+        for (root in candidateRoots(pkg)) {
+            if (containsShortsNode(root, tokens, labels)) {
+                found = true
+                break
+            }
+        }
+        found
     } catch (t: Throwable) {
         false
+    }
+
+    /**
+     * 탐색을 시작할 루트 노드 목록.
+     * rootInActiveWindow 를 우선 쓰고, null 이거나 해당 앱 창이 아니면
+     * windows 목록에서 같은 패키지의 창(특히 인스타그램)을 fallback 으로 찾는다.
+     */
+    private fun candidateRoots(pkg: String): List<AccessibilityNodeInfo> {
+        val roots = ArrayList<AccessibilityNodeInfo>(2)
+
+        val active = try {
+            rootInActiveWindow
+        } catch (t: Throwable) {
+            null
+        }
+        if (active != null && active.packageName?.toString() == pkg) {
+            roots.add(active)
+        } else {
+            try {
+                for (w in windows) {
+                    if (w.type != AccessibilityWindowInfo.TYPE_APPLICATION) continue
+                    val r = w.root ?: continue
+                    if (r.packageName?.toString() == pkg) {
+                        roots.add(r)
+                        if (roots.size >= 2) break
+                    }
+                }
+            } catch (t: Throwable) {
+                // 창 목록을 못 읽는 경우는 무시하고 지금까지 찾은 루트만 쓴다.
+            }
+        }
+        return roots
     }
 
     /**
@@ -235,12 +306,7 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
                 }
             }
 
-            val label = (node.text?.toString() ?: node.contentDescription?.toString())?.lowercase()
-            if (label != null && node.isSelected) {
-                for (name in labels) {
-                    if (label == name || label.contains(name)) return true
-                }
-            }
+            if (node.isVisibleToUser && isSelectedShortsTab(node, labels)) return true
 
             if (depth < MAX_DEPTH) {
                 val count = node.childCount
@@ -251,5 +317,26 @@ class ShortsTimerAccessibilityService : AccessibilityService() {
             }
         }
         return false
+    }
+
+    /**
+     * 이 노드가 "선택된 쇼츠/릴스 탭"인지 확인한다.
+     * 하단 탭의 선택 상태는 텍스트 노드가 아니라 그 부모 ViewGroup/FrameLayout 에
+     * 걸려 있는 경우가 많아서 부모도 함께 본다.
+     */
+    private fun isSelectedShortsTab(node: AccessibilityNodeInfo, labels: Array<String>): Boolean {
+        val text = node.text?.toString()?.lowercase()
+        val desc = node.contentDescription?.toString()?.lowercase()
+        val matches = labels.any { name ->
+            (text != null && text.contains(name)) || (desc != null && desc.contains(name))
+        }
+        if (!matches) return false
+
+        if (node.isSelected) return true
+        return try {
+            node.parent?.isSelected == true
+        } catch (t: Throwable) {
+            false
+        }
     }
 }
