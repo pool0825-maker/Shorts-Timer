@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 시계 테두리 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,25C37.98,25 25,37.98 25,54C25,70.02 37.98,83 54,83C70.02,83 83,70.02 83,54C83,37.98 70.02,25 54,25ZM54,32.4C65.93,32.4 75.6,42.07 75.6,54C75.6,65.93 65.93,75.6 54,75.6C42.07,75.6 32.4,65.93 32.4,54C32.4,42.07 42.07,32.4 54,32.4Z" />
+
+    <!-- 시계 바늘 (12시 방향 + 3시 방향) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51,38.5L57,38.5L57,54L72.4,54L72.4,60L51,60Z" />
+
+    <!-- 가운데 축 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,50.4C56.0,50.4 57.6,52.0 57.6,54C57.6,56.0 56.0,57.6 54,57.6C52.0,57.6 50.4,56.0 50.4,54C50.4,52.0 52.0,50.4 54,50.4Z" />
+</vector>
